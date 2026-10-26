@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from ctypes import wintypes
 from datetime import date
@@ -620,14 +621,44 @@ def ai_endpoint(base_url: str) -> str:
     return u + '/v1/chat/completions'
 
 
+# 直连 opener：绕过系统代理（2026-10-26 实锤：代理软件退出后系统代理开关残留，
+# urllib 按注册表连 127.0.0.1:5780 死端口报 WinError 10061，云端 AI 请求全灭）
+_AI_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _read_ai_sse(resp, on_delta):
+    """逐行解析 chat/completions SSE 流。on_delta(reasoning, content) 逐段回调——
+    思考过程取 delta.reasoning_content（智谱 GLM / DeepSeek 思考模型字段，无则空串）。
+    返回流末尾 usage（记账用），无则 None。"""
+    usage = None
+    for raw in resp:
+        line = raw.decode('utf-8', 'ignore').strip()
+        if not line.startswith('data:'):
+            continue
+        payload = line[5:].strip()
+        if payload == '[DONE]':
+            break
+        try:
+            obj = json.loads(payload)
+        except ValueError:
+            continue            # 非 JSON 心跳/注释行，跳过
+        if obj.get('usage'):
+            usage = obj['usage']   # 流式 usage 在末尾若干 chunk（OpenAI 兼容含 stream_options 时）
+        delta = (obj.get('choices') or [{}])[0].get('delta', {})
+        on_delta(delta.get('reasoning_content') or '', delta.get('content') or '')
+    return usage
+
+
 def ai_chat_stream(base_url: str, api_key: str, model: str, prompt: str, on_delta,
                    images=None, timeout: int = 60):
-    """流式 chat/completions（SSE）。on_delta(reasoning, content) 逐段回调——
-    思考过程取 delta.reasoning_content（智谱 GLM / DeepSeek 思考模型字段，无则空串）。
+    """流式 chat/completions（SSE）。
     images = base64 png 列表（微信截屏素材）：走 OpenAI 兼容视觉消息（image_url data URI），
     要求所选模型支持视觉（如 glm-5.3-flash），不支持时厂商会报 4xx 透传前端。
-    外部调用三要素：连接/单次读 60s 超时；不做自动重试（流式断点续传无意义，
-    已收部分由任务槽保留、错误透传前端）；api_key 只进请求头不入日志。"""
+    外部调用三要素：连接/单次读 60s 超时；不做请求级自动重试（流式断点续传无意义，
+    已收部分由任务槽保留、错误透传前端）；建连失败兜底 = 默认绕过系统代理直连，
+    仅当直连网络层失败且系统确实配置了代理时回落走系统代理再建连一次——
+    回落发生在建连阶段、尚未收到任何字节，生成未开始，无重复生成/重复计费；
+    HTTP 4xx/5xx 属服务器已应答，直接透传不走回落。api_key 只进请求头不入日志。"""
     user_content = prompt
     if images:
         user_content = [{'type': 'text', 'text': prompt}] + [
@@ -642,24 +673,16 @@ def ai_chat_stream(base_url: str, api_key: str, model: str, prompt: str, on_delt
         ai_endpoint(base_url), data=body,
         headers={'Content-Type': 'application/json', 'Authorization': f'Bearer {api_key}',
                  'Accept': 'text/event-stream'})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        usage = None
-        for raw in resp:
-            line = raw.decode('utf-8', 'ignore').strip()
-            if not line.startswith('data:'):
-                continue
-            payload = line[5:].strip()
-            if payload == '[DONE]':
-                break
-            try:
-                obj = json.loads(payload)
-            except ValueError:
-                continue            # 非 JSON 心跳/注释行，跳过
-            if obj.get('usage'):
-                usage = obj['usage']   # 流式 usage 在末尾若干 chunk（OpenAI 兼容含 stream_options 时）
-            delta = (obj.get('choices') or [{}])[0].get('delta', {})
-            on_delta(delta.get('reasoning_content') or '', delta.get('content') or '')
-        return usage
+    try:
+        with _AI_DIRECT.open(req, timeout=timeout) as resp:
+            return _read_ai_sse(resp, on_delta)
+    except urllib.error.HTTPError:
+        raise                                   # 服务器已应答（key 失效/模型名错等），透传前端
+    except urllib.error.URLError:
+        if not urllib.request.getproxies():
+            raise                               # 系统本就无代理，直连失败即真实网络故障
+        with urllib.request.urlopen(req, timeout=timeout) as resp:   # 回落走系统代理
+            return _read_ai_sse(resp, on_delta)
 
 
 # AI 生成任务槽（单任务即可：日报一次只有一个生成在跑；跨线程读写全走锁）
