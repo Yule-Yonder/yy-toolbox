@@ -2163,6 +2163,45 @@ strong { font-weight: 600; }
             self._gallery_save_meta(rest)
             return True
 
+    def gallery_copy(self, name: str) -> dict:
+        """复制原图到系统剪贴板（CF_DIB 24 位 BMP 去头，微信/Office/IM 通用）。透明图垫白底。
+        OpenClipboard 可能被其他程序短暂占用（剪贴板监听器/输入法），50ms 间隔重试 3 次。"""
+        import io
+        from PIL import Image
+        import win32clipboard
+        safe = Path(name).name
+        p = GALLERY_DIR / safe
+        if safe in ('.', '..') or not p.is_file():
+            return {'ok': False, 'msg': '图片不存在'}
+        try:
+            with Image.open(p) as im:
+                if im.mode in ('RGBA', 'LA') or (im.mode == 'P' and 'transparency' in im.info):
+                    rgba = im.convert('RGBA')
+                    bg = Image.new('RGB', rgba.size, (255, 255, 255))
+                    bg.paste(rgba, mask=rgba.split()[-1])   # CF_DIB 无 alpha 通道，透明区域垫白底
+                    img = bg
+                else:
+                    img = im.convert('RGB')
+                buf = io.BytesIO()
+                img.save(buf, 'BMP')
+                dib = buf.getvalue()[14:]                   # 去掉 14 字节 BITMAPFILEHEADER，剩余即 CF_DIB
+        except Exception as e:
+            return {'ok': False, 'msg': f'读取图片失败：{type(e).__name__}: {e}'}
+        last_err = None
+        for _ in range(3):
+            try:
+                win32clipboard.OpenClipboard()
+                try:
+                    win32clipboard.EmptyClipboard()
+                    win32clipboard.SetClipboardData(win32clipboard.CF_DIB, dib)
+                finally:
+                    win32clipboard.CloseClipboard()
+                return {'ok': True, 'msg': f'已复制到剪贴板：{safe}'}
+            except Exception as e:
+                last_err = e
+                time.sleep(0.05)
+        return {'ok': False, 'msg': f'剪贴板被占用，复制失败：{last_err}'}
+
     @staticmethod
     def _usage_add(prompt_t: int, completion_t: int, price_in: float, price_out: float):
         try:

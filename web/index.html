@@ -693,6 +693,13 @@
     background: rgba(0, 0, 0, 0.55); color: #fff; cursor: pointer; display: none;
   }
   .gal-cell:hover .gal-del { display: block; }
+  .gal-cell .gal-copy {
+    position: absolute; top: 1px; right: 18px; width: 16px; height: 16px;
+    padding: 0; border-radius: 4px; border: none;
+    background: rgba(0, 0, 0, 0.55); color: #fff; cursor: pointer; display: none;
+    align-items: center; justify-content: center;
+  }
+  .gal-cell:hover .gal-copy { display: flex; }
   .gal-cell .gal-err { display: none; position: absolute; inset: 0; align-items: center; justify-content: center; font-size: 10px; color: var(--danger); }
   .gal-cell.bad img { display: none; }
   .gal-cell.bad .gal-err { display: flex; }
@@ -2055,7 +2062,7 @@ async function galleryRefresh() {
   list.forEach(it => {
     const cell = document.createElement('div');
     cell.className = 'gal-cell';
-    cell.innerHTML = `<img alt=""><button class="gal-del" title="永久删除">×</button><span class="gal-err">加载失败</span>`;
+    cell.innerHTML = `<img alt=""><button class="gal-copy" title="复制原图到剪贴板"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button><button class="gal-del" title="永久删除">×</button><span class="gal-err">加载失败</span>`;
     const ts = it.ts ? new Date(it.ts * 1000) : null;
     const when = ts ? `${ts.getFullYear()}-${pad(ts.getMonth() + 1)}-${pad(ts.getDate())} ${pad(ts.getHours())}:${pad(ts.getMinutes())}` : '';
     const img = cell.querySelector('img');
@@ -2067,6 +2074,10 @@ async function galleryRefresh() {
       const r = await api.gallery_get(it.name).catch(() => null);
       if (r && r.ok) showImageViewer(r.uri, it.name);
       else toast('⚠️ 原图读取失败');
+    });
+    cell.querySelector('.gal-copy').addEventListener('click', async () => {
+      const r = await api.gallery_copy(it.name).catch(() => null);
+      toast((r && r.ok ? '✅ ' : '⚠️ ') + (r ? r.msg : '复制失败'));
     });
     cell.querySelector('.gal-del').addEventListener('click', async () => {
       if (!await showConfirm('删除图片', `永久删除 ${it.name}？该操作不可恢复（不进回收站）。`)) return;
