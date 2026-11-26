@@ -20,6 +20,7 @@
 │  ├─ icons/         # 自定义应用图标缓存（exe 提取的 PNG，随移除清理）
 │  ├─ _toast.ps1     # 系统 toast 通知脚本（素材 OCR 完成提示等；运行时自动生成，utf-8-sig）
 │  ├─ reports/       # 工作日报归档（YYYY-MM-DD.md，日历蓝点与「查看/编辑」数据源）
+│  ├─ gallery/       # 图库原图（右下角「图库」tab：Ctrl+V 粘贴截图长期保存；.thumbs/ 缩略图缓存，git 忽略）
 │  ├─ holidays/      # 法定节假日年度缓存（{year}.json：{"YYYY-MM-DD": 是否上班}，启动联网同步，git 忽略）
 │  └─ _toggle.log    # 调试日志（联调观测用，git 忽略）
 ├─ .venv/            # 独立虚拟环境
@@ -50,6 +51,7 @@
 | 待办「日历」 | 月历视图：有记录的日期带 `闭环/总数` 徽标（红=全未闭环/黄=部分/绿=全闭环）+ 底部蓝点=当天有日报，点日期看当天明细与日报入口 |
 | 顶部提醒通知条 | header 下醒目条：工作日日报未录入 →「📝 今日日报未录入 · 点击填写」（直达日报向导）；每天学习未打卡 →「📚 今日学习未打卡 · 点击去学习」（切到学习 widget）；全部完成自动隐藏；法定节假日数据未同步时按周一~五降级判断并附提示 |
 | 日报「生成日报」 | 分步向导：① 扫描本地仓库当日 git 提交（可勾选剔除）→ ② 贴微信聊天摘录 → ③ 贴 AI 对话摘要 → ④ 云端 AI 生成草稿 → 编辑定稿保存归档；⚙ 配置仓库列表/作者过滤/AI 接口（OpenAI 兼容）/另存目录；归档可一键另存到外部日报目录 |
+| 右下角「图库」tab | 常用截图长期保存：复制截图后 Ctrl+V（或点「粘贴」）入库，内容重复自动跳过；缩略图网格点击放大（复用大图预览层），悬停右上角 × 二次确认后**永久删除**（不进回收站）；也支持资源管理器复制图片文件后粘贴（保留原格式） |
 | 点窗口 X | **仅隐藏**，服务常驻 |
 | 面板「退出」按钮 | 真正退出进程 |
 
@@ -62,10 +64,11 @@ TOOLS.md 登记新工具（create-tool skill 流程）后，面板下次唤起�
 - 工具主键：根目录工具=目录名（与 TOOLS.md 目录列一致）；外部目录工具=`ext:{exe文件名}`；自定义应用=`app:{路径md5前10位}`（防撞前缀）
 - `external_dirs`：外部工具目录（如 D:\company\机器狗\自研工具），扫描其中所有裸 exe/bat，手工追加路径即可扩展
 - `data/holidays/{year}.json`：法定节假日缓存（{"YYYY-MM-DD": true=调休补班上班 / false=法定放假}）；数据源 timor.tech 免费节假日 API，启动后台线程同步当年+次年（有缓存不打网络，失败每 6h 重试），未同步时日报提醒按周一~五降级
+- `data/gallery/`：图库（右下角小工具区「图库」tab）。原图存此目录，命名 `YYYYMMDD-HHMMSS_{sha256前8位}.{png|原扩展名}`；`meta.json` 索引 `{"items": [{name, hash, ts, w, h, size}]}`（hash 用于内容去重）；`.thumbs/` 存列表用缩略图缓存（jpg 宽 320，删图连带清理），大图点击时经 `gallery_get` 按 base64 data URI 按需加载。meta 与磁盘惰性对账：原图被手工删除的条目在下一次列表加载时自动剔除。整体 git 忽略
 - 已删工具自动清出、新工具自动进未分组
 
 ## 当前状态：源码 ↔ release 同步性
-release/YY工具箱.exe（onedir）存档于 2026-09-11，已落后于 09-15/09-22、10-08/10-09/10-12、10-15（venv 重建）与 10-26（AI 调用代理回落修复）多轮迭代（学习 widget、学习内容汇总与本次修复均不在 exe 内）。按「不默默重打包」纪律保持待发布，重新打包（§6 onefile 命令，web/index.html 与 data/ 需随 exe 同目录）并验证后再标记同步。
+release/YY工具箱.exe（onedir）存档于 2026-09-11，已落后于 09-15/09-22、10-08/10-09/10-12、10-15（venv 重建）、10-26（AI 调用代理回落修复）、11-26（学习模块数据源迁移至 java-study、右下角新增图库 tab）多轮迭代（学习 widget、学习内容汇总、图库与上述修复均不在 exe 内）。按「不默默重打包」纪律保持待发布，重新打包（§6 onefile 命令，web/index.html 与 data/ 需随 exe 同目录）并验证后再标记同步。
 
 ## 已知限制（联调实锤的坑，迭代前必读）
 1. **pywebview 锁定 5.4**：6.2.1 存在 native 对象代理递归爆栈（`Rectangle.op_Equality` 错误串）+ 跨线程 show/evaluate_js 静默失败/延迟数十秒生效
@@ -142,3 +145,5 @@ release/YY工具箱.exe（onedir）存档于 2026-09-11，已落后于 09-15/09-
 - 2026-10-15 venv 重建修复（D 盘清理误删后工具箱启动报"未找到 .venv"）：按 create-tool §2 用 Python312 原位重建 .venv（清华源），pip check 通过；启动链实测全通（migrate→ready→hotkey 注册成功→shot hook ok→bridge get_all，与历史正常启动日志模式一致），Alt+Space 唤起恢复。requirements 补钉 pythonnet==3.0.5、rapidocr-onnxruntime==1.4.4（见已知限制 15）。排查实锤两个环境坑：① release 打包版 YY工具箱.exe 后台常驻持单实例互斥，源码版启动被"已在运行"弹窗阻塞且 pythonw 下不可见（用户当天 9:13 手动启动过 exe，验证时已停、源码版顶上）；② pythonnet 3.2.1 疑与 pywebview 5.4 不兼容（干扰下未干净归因，保守钉回）。release 同步性不变：仍落后于本迭代，待发布指令
 
 - 2026-10-26 修复 AI 生成日报 WinError 10061（用户实报"AI 生成失败：urlopen error [WinError 10061] 由于目标计算机积极拒绝"）：根因——注册表残留系统代理 ProxyServer=127.0.0.1:5780（本机代理软件端口），排查时代理进程已退出、ProxyEnable 已还原 0，报错时刻（推测）开关仍指向该死端口，urllib 按 getproxies_registry 连 127.0.0.1:5780 被拒；同刻直连 bigmodel 复现仅 401（链路通），属代理软件退出的间歇性环境故障。修复：ai_chat_stream 建连策略改"默认绕过系统代理直连（模块级 _AI_DIRECT opener，ProxyHandler({})）→ 直连网络层失败（URLError）且 getproxies() 非空时回落走系统代理再建连一次；HTTPError 属服务器已应答直接透传不回落"。回落仅发生在建连阶段、尚未收到任何字节，生成未开始，不违反"不做请求级自动重试"三要素原设计（无重复生成/计费）；SSE 解析循环抽 _read_ai_sse 供直连/回落两路径共用。验证（ai-space/tmp/test_ai_fallback.py）：A 真实直连调 glm-5.3-flash 成功（正文+SSE usage 66 tokens）；B1 monkeypatch 直连抛 URLError(10061)+假代理 → 回落序列 [direct, fallback] 且 usage 正常；B2 无代理时直连失败直接抛不回落；py_compile 过。
+
+- 2026-11-26 图库工具（用户需求"右下角增加图库保存工具，长期保存常用截图，图可点击放大，Ctrl+V 添加，删除"）：右下角小工具区新增第 4 个 tab「图库」（WIDGETS 数组扩展现成约定）。① **数据层**——`data/gallery/` 原图 + `meta.json` 索引（{name,hash,ts,w,h,size}，命名 `YYYYMMDD-HHMMSS_{sha256前8位}.png`）+ `.thumbs/` 缩略图缓存（jpg 宽 320；列表接口不发原图——百张级全量原图 base64 会拖垮 IPC，点开大图经 gallery_get 按需 base64 data URI 加载，沿用素材库 file:// 在 WebView2 失败的既定结论）；js_api 新增 gallery_list / gallery_paste / gallery_get / gallery_delete 四方法（meta 读写 threading.Lock 串行化；磁盘惰性对账：原图被手工删除的条目下次列表自动剔除）。② **Ctrl+V**——Python 侧 Pillow ImageGrab.grabclipboard() 全权读剪贴板（绕开 WebView2 paste 事件拿不到图片项的兼容坑，零新依赖）：位图存 PNG、资源管理器复制的图片文件保留原字节原格式，内容 sha256 去重重复跳过；前端 document keydown 仅在图库 tab 激活时接管 Ctrl+V（焦点在 input/textarea/contenteditable 时放行，记事本文本粘贴不受影响），另给「粘贴」「刷新」按钮兜底。③ **删除**——用户拍板**永久删除**（不进回收站）：缩略图 hover 右上角 × → showConfirm 二次确认 → 连带清缩略图缓存。④ boot() 补初始加载（上次停在图库 tab 时 loadData 不触发 onshow，否则启动后网格空白）。⑤ `data/gallery/` 入 .gitignore（业务数据不入库）。**验证**：冒烟测试（ai-space/toolbox-gallery/test_gallery.py，PowerShell -STA 真实位图进剪贴板 → import app 直调 js_api）12 项全 PASS（入库/去重/列表缩略图/原图加载/路径穿越防护/删除连带清理，残留仅空 meta.json）；修复首粘 FileNotFoundError（gallery 目录首次不存在即写盘，写盘前补 mkdir）。放大/删除等 UI 交互复用素材库现成范式（#img-viewer + hover 删钮），待用户真机体验确认

@@ -48,6 +48,10 @@ REPORTS_DIR = APP_DIR / 'data' / 'reports'  # 工作日报 md 副本（data/repo
 DB_PATH = APP_DIR / 'data' / 'reports.db'   # 日报权威存储（SQLite，年度述职数据源；含按日量化快照列）
 USAGE_PATH = APP_DIR / 'data' / 'usage.json'  # AI token 用量记账（累计 + 按日，花费按记录时点单价折算）
 ASSETS_DIR = REPORTS_DIR / 'assets'        # 微信截屏素材库（assets/YYYY-MM-DD/HHMMSS.png）
+GALLERY_DIR = APP_DIR / 'data' / 'gallery'           # 图库原图（截图存 PNG；复制文件场景保留原格式）
+GALLERY_THUMB_DIR = GALLERY_DIR / '.thumbs'          # 图库缩略图缓存（jpg 宽320，仅列表用，删图连带清理）
+GALLERY_META_PATH = GALLERY_DIR / 'meta.json'        # 图库索引 {"items":[{name,hash,ts,w,h,size}]}（hash 内容去重）
+_GALLERY_LOCK = threading.Lock()                     # 图库 meta.json 读写锁（js_api 多线程并发入库/删除）
 HOLIDAY_DIR = APP_DIR / 'data' / 'holidays'  # 法定节假日年度缓存 {year}.json：{"YYYY-MM-DD": 是否上班}
 SELF_DIR_NAME = APP_DIR.name               # 扫描时排除自身
 
@@ -2004,6 +2008,160 @@ strong { font-weight: 600; }
             return ok
         except OSError:
             return False
+
+    # ---- 图库：常用截图长期保存（右下角小工具区「图库」tab，Ctrl+V 粘贴入库/点击放大/永久删除）----
+    _GALLERY_MIME = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+                     '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp'}
+
+    @staticmethod
+    def _gallery_load_meta() -> list:
+        try:
+            return json.loads(GALLERY_META_PATH.read_text(encoding='utf-8')).get('items', [])
+        except (OSError, ValueError):
+            return []
+
+    @staticmethod
+    def _gallery_save_meta(items: list):
+        GALLERY_DIR.mkdir(parents=True, exist_ok=True)
+        GALLERY_META_PATH.write_text(json.dumps({'items': items}, ensure_ascii=False), encoding='utf-8')
+
+    @staticmethod
+    def _gallery_thumb_uri(name: str) -> str:
+        """缩略图 data URI：jpg 宽 320 缓存于 .thumbs/（列表接口不发原图——百张级全量
+        原图 base64 会拖垮 IPC；点开大图另经 gallery_get 取原图）。生成失败返回空串，前端占位。"""
+        tf = GALLERY_THUMB_DIR / (Path(name).stem + '.jpg')
+        try:
+            if not tf.is_file():
+                from PIL import Image
+                with Image.open(GALLERY_DIR / Path(name).name) as im:
+                    im = im.convert('RGB')     # 垫掉透明通道，JPEG 不支持 RGBA
+                    im.thumbnail((320, 320))
+                    GALLERY_THUMB_DIR.mkdir(parents=True, exist_ok=True)
+                    im.save(tf, 'JPEG', quality=85)
+            b64 = base64.b64encode(tf.read_bytes()).decode('ascii')
+            return f'data:image/jpeg;base64,{b64}'
+        except Exception:
+            return ''
+
+    def gallery_list(self) -> list:
+        """图库列表（新→旧）：[{name, uri(缩略图), ts, w, h, size}]。
+        顺带惰性清理 meta：原图被手工删掉的条目直接剔除并回写。"""
+        with _GALLERY_LOCK:
+            items = self._gallery_load_meta()
+            valid = [it for it in items if (GALLERY_DIR / Path(it.get('name', '')).name).is_file()]
+            if len(valid) != len(items):
+                self._gallery_save_meta(valid)
+        out = []
+        for it in reversed(valid):
+            row = dict(it)
+            row['uri'] = self._gallery_thumb_uri(it.get('name', ''))
+            out.append(row)
+        return out
+
+    def gallery_paste(self) -> dict:
+        """Ctrl+V / 粘贴按钮：读系统剪贴板入库。位图→存 PNG；复制的文件→仅收图片扩展名
+        （保留原字节）。内容 sha256 去重，重复跳过。返回 {ok, added, dup, msg} 供前端 toast。
+        剪贴板读取全在 Python 侧（Pillow ImageGrab），绕开 WebView2 paste 事件拿不到图片项的兼容坑。"""
+        import hashlib
+        import io
+        from PIL import Image, ImageGrab
+        try:
+            clip = ImageGrab.grabclipboard()
+        except Exception as e:
+            return {'ok': False, 'msg': f'读取剪贴板失败：{type(e).__name__}: {e}'}
+        if clip is None:
+            return {'ok': False, 'msg': '剪贴板中没有图片'}
+
+        def add(raw: bytes, suffix: str):
+            """入库一张（bytes→文件+meta），返回 name；内容重复返回 None。"""
+            h = hashlib.sha256(raw).hexdigest()
+            with _GALLERY_LOCK:
+                items = self._gallery_load_meta()
+                if any(it.get('hash') == h for it in items):
+                    return None
+                ts = int(time.time())
+                name = f"{time.strftime('%Y%m%d-%H%M%S', time.localtime(ts))}_{h[:8]}{suffix}"
+                try:
+                    GALLERY_DIR.mkdir(parents=True, exist_ok=True)   # 首次粘贴时目录尚不存在
+                    (GALLERY_DIR / name).write_bytes(raw)
+                except OSError as e:
+                    raise RuntimeError(f'写盘失败：{e}')
+                w = hh = 0
+                try:
+                    with Image.open(GALLERY_DIR / name) as im:
+                        w, hh = im.size
+                except Exception:
+                    pass
+                items.append({'name': name, 'hash': h, 'ts': ts, 'w': w, 'h': hh, 'size': len(raw)})
+                self._gallery_save_meta(items)
+                return name
+
+        added, dup, errs = [], 0, []
+        if isinstance(clip, Image.Image):          # 位图（截图主路径）
+            buf = io.BytesIO()
+            clip.save(buf, 'PNG')
+            name = add(buf.getvalue(), '.png')
+            if name:
+                added.append(name)
+            else:
+                dup += 1
+        elif isinstance(clip, list):               # 资源管理器复制的文件列表
+            for f in clip:
+                p = Path(f)
+                if p.suffix.lower() not in self._GALLERY_MIME:
+                    continue
+                try:
+                    name = add(p.read_bytes(), p.suffix.lower())
+                except (OSError, RuntimeError):
+                    errs.append(p.name)
+                    continue
+                if name:
+                    added.append(name)
+                else:
+                    dup += 1
+        else:
+            return {'ok': False, 'msg': '剪贴板内容不是图片'}
+        msg = f'已入库 {len(added)} 张'
+        if dup:
+            msg += f'，跳过重复 {dup} 张'
+        if errs:
+            msg += f'，{len(errs)} 张读取失败'
+        return {'ok': bool(added), 'added': added, 'dup': dup, 'msg': msg}
+
+    def gallery_get(self, name: str) -> dict:
+        """单张原图 data URI（点击缩略图放大时按需加载）。"""
+        safe = Path(name).name
+        p = GALLERY_DIR / safe
+        mime = self._GALLERY_MIME.get(p.suffix.lower())
+        if safe in ('.', '..') or not mime or not p.is_file():
+            return {'ok': False, 'msg': '图片不存在'}
+        try:
+            b64 = base64.b64encode(p.read_bytes()).decode('ascii')
+            return {'ok': True, 'uri': f'data:{mime};base64,{b64}'}
+        except OSError:
+            return {'ok': False, 'msg': '读取失败'}
+
+    def gallery_delete(self, name: str) -> bool:
+        """永久删除单张（用户拍板 2026-11-26：不进回收站，前端二次确认防误删）。连带清缩略图缓存。"""
+        safe = Path(name).name
+        if safe in ('.', '..'):
+            return False
+        with _GALLERY_LOCK:
+            items = self._gallery_load_meta()
+            rest = [it for it in items if it.get('name') != safe]
+            if len(rest) == len(items):
+                return False
+            try:
+                p = GALLERY_DIR / safe
+                if p.is_file():
+                    p.unlink()
+                tf = GALLERY_THUMB_DIR / (Path(safe).stem + '.jpg')
+                if tf.is_file():
+                    tf.unlink()
+            except OSError:
+                return False
+            self._gallery_save_meta(rest)
+            return True
 
     @staticmethod
     def _usage_add(prompt_t: int, completion_t: int, price_in: float, price_out: float):

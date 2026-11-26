@@ -678,6 +678,25 @@
     max-width: 92%; max-height: 88%; border-radius: 8px;
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4); border: 1px solid rgba(255, 255, 255, 0.12);
   }
+  /* 图库（右下角小工具区）：缩略图网格 + hover 删除，Ctrl+V 粘贴截图入库；放大复用 #img-viewer */
+  .gal-bar { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; width: 100%; }
+  .gal-count { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+  .gal-grid {
+    flex: 1; min-height: 0; overflow-y: auto; align-content: start;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); gap: 6px; width: 100%;
+  }
+  .gal-cell { position: relative; aspect-ratio: 4 / 3; border: 1px solid var(--card-border); border-radius: 6px; overflow: hidden; }
+  .gal-cell img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; }
+  .gal-cell .gal-del {
+    position: absolute; top: 1px; right: 1px; width: 16px; height: 16px; line-height: 14px;
+    padding: 0; font-size: 12px; border-radius: 4px; border: none;
+    background: rgba(0, 0, 0, 0.55); color: #fff; cursor: pointer; display: none;
+  }
+  .gal-cell:hover .gal-del { display: block; }
+  .gal-cell .gal-err { display: none; position: absolute; inset: 0; align-items: center; justify-content: center; font-size: 10px; color: var(--danger); }
+  .gal-cell.bad img { display: none; }
+  .gal-cell.bad .gal-err { display: flex; }
+  .gal-empty { grid-column: 1 / -1; font-size: 11.5px; color: var(--text-3); background: var(--subtle-hover); border-radius: var(--radius-sm); padding: 7px 10px; }
   .cv-ci { display: flex; align-items: baseline; gap: 8px; padding: 4px 10px; font-size: 12px; color: var(--text-2); }
   .cv-ci .t { color: var(--text-3); font-size: 11px; flex: none; font-variant-numeric: tabular-nums; }
   .cv-ci .h { color: var(--text-3); font-size: 11px; flex: none; }
@@ -888,6 +907,16 @@
         <div id="tw-week" class="tw-week"></div>
         <div class="tw-cap"><span>学习内容 · 近 7 天</span><span id="tw-all" title="独立窗口查看近 30 天全文">全部 ›</span></div>
         <div id="tw-log" class="tw-log"></div>
+      </div>
+      <!-- ★ 图库：常用截图长期保存（Ctrl+V / 粘贴按钮入库，点击放大，hover 删除·永久删） -->
+      <div class="widget" id="w-gallery">
+        <div class="gal-bar">
+          <span id="gal-count"></span>
+          <span style="flex:1"></span>
+          <button id="gal-paste" class="mini-btn" title="把剪贴板里的截图存入图库（等同 Ctrl+V）">粘贴</button>
+          <button id="gal-refresh" class="mini-btn" title="重新加载列表">刷新</button>
+        </div>
+        <div id="gal-grid" class="gal-grid"></div>
       </div>
     </div>
   </section>
@@ -2010,6 +2039,64 @@ function showImageViewer(uri, name) {
   });
 })();
 
+/* ========== 图库：常用截图长期保存（Ctrl+V 粘贴入库 / 点击放大 / hover 永久删除） ========== */
+
+async function galleryRefresh() {
+  if (!api) return;
+  const list = await api.gallery_list().catch(() => []);
+  const grid = $('#gal-grid');
+  grid.innerHTML = '';
+  $('#gal-count').textContent = list.length ? `${list.length} 张` : '';
+  if (!list.length) {
+    grid.innerHTML = '<div class="gal-empty">图库为空 · 复制截图后按 Ctrl+V（或点「粘贴」）即可长期保存；点击图片放大，悬停显示删除</div>';
+    return;
+  }
+  const pad = n => String(n).padStart(2, '0');
+  list.forEach(it => {
+    const cell = document.createElement('div');
+    cell.className = 'gal-cell';
+    cell.innerHTML = `<img alt=""><button class="gal-del" title="永久删除">×</button><span class="gal-err">加载失败</span>`;
+    const ts = it.ts ? new Date(it.ts * 1000) : null;
+    const when = ts ? `${ts.getFullYear()}-${pad(ts.getMonth() + 1)}-${pad(ts.getDate())} ${pad(ts.getHours())}:${pad(ts.getMinutes())}` : '';
+    const img = cell.querySelector('img');
+    if (it.uri) img.src = it.uri;           // 缩略图 data URI（原图按需经 gallery_get 加载）
+    else cell.classList.add('bad');
+    img.title = `${it.name}\n${when}${it.w ? ` · ${it.w}×${it.h}` : ''}\n（点击放大，悬停右上角 × 删除）`;
+    img.addEventListener('error', () => cell.classList.add('bad'));
+    img.addEventListener('click', async () => {
+      const r = await api.gallery_get(it.name).catch(() => null);
+      if (r && r.ok) showImageViewer(r.uri, it.name);
+      else toast('⚠️ 原图读取失败');
+    });
+    cell.querySelector('.gal-del').addEventListener('click', async () => {
+      if (!await showConfirm('删除图片', `永久删除 ${it.name}？该操作不可恢复（不进回收站）。`)) return;
+      if (await api.gallery_delete(it.name)) { toast('已删除'); galleryRefresh(); }
+      else toast('⚠️ 删除失败');
+    });
+    grid.appendChild(cell);
+  });
+}
+
+async function galleryPaste() {
+  if (!api) return;
+  toast('正在读取剪贴板…');
+  const r = await api.gallery_paste().catch(() => null);
+  if (!r) { toast('⚠️ 粘贴失败'); return; }
+  toast((r.ok ? '✅ ' : '') + r.msg);
+  if (r.ok) galleryRefresh();
+}
+$('#gal-paste').addEventListener('click', galleryPaste);
+$('#gal-refresh').addEventListener('click', galleryRefresh);
+// Ctrl+V 粘贴截图：仅图库 tab 激活时接管；焦点在输入框/记事本编辑器时放行（文本粘贴不受影响）
+document.addEventListener('keydown', e => {
+  if (widgetActive !== 'gallery') return;
+  if (!(e.ctrlKey && (e.key === 'v' || e.key === 'V'))) return;
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+  e.preventDefault();
+  galleryPaste();
+});
+
 function repBtnsDisabled(dis) {
   ['rw-gen', 'rw-save', 'rw-export'].forEach(id => { const b = $('#' + id); if (b) b.disabled = dis; });
 }
@@ -2468,6 +2555,8 @@ const WIDGETS = [
   { id: 'report', label: '日报', icon: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>' },
   { id: 'tutor', label: '学习', icon: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5Z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>',
     onshow: () => tutorRefresh() },
+  { id: 'gallery', label: '图库', icon: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>',
+    onshow: () => galleryRefresh() },
 ];
 let widgetActive = 'notes';   // 番茄钟已删除（2026-09-22）：旧 config 的 active_widget:'pomo' 不匹配 WIDGETS，自动落回此默认
 
@@ -2693,6 +2782,7 @@ function boot() {
   booted = true;
   api = pywebview.api;
   loadData().catch(() => toast('数据加载失败'));
+  if (widgetActive === 'gallery') galleryRefresh();   // 上次停在图库 tab：loadData 不触发 onshow，此处补初始加载
 }
 window.addEventListener('pywebviewready', boot);
 let waited = 0;
