@@ -1515,10 +1515,11 @@ class Api:
             self._dbg(f'notice tutor check fail: {e}')
         return state
 
-    # ---- 学习打卡（agent-study 项目 tutor 包：右下角「学习」widget 数据源，2026-10-08）----
+    # ---- 学习打卡（java-study 项目 tutor 包：右下角「学习」widget 数据源，2026-10-08 建，2026-11-26 迁移）----
     # tutor 是纯标准库包（3.10+ 语法），直接 sys.path 导入拿结构化数据，
     # 免 subprocess 跑 CLI 再解析文本（中文输出有 GBK/UTF-8 双层转码坑）。
-    _TUTOR_ROOT = r'D:\dev\project\agent-study'
+    # 2026-11-26：学习项目从 agent-study 迁到 java-study（tutor 包移到 _ai/ 下），数据源随之切换。
+    _TUTOR_ROOT = r'D:\dev\project\java-study\_ai'
 
     # 独立窗口（tutor_open_log）静态页样式：GitHub 亮/暗双色板，随系统主题自适应
     _TUTOR_LOG_CSS = r"""
